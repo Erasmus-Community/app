@@ -5,69 +5,92 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```sh
-# Start everything (Rails :3000 + Vite HMR)
+# Start everything (Rust API :3000 + Vite :5173 with /api proxy) → http://localhost:5173
 bin/dev
 
 # Individual processes
-bin/rails server -p 3000
-npx vite                        # or: bin/vite dev
+cargo run                       # API server (runs migrations on boot)
+npx vite                        # frontend dev server
 
 # Database
-bin/rails db:prepare            # create + migrate + seed
-bin/rails db:migrate
-bin/rails db:seed               # admin@example.com / demo@example.com (password123)
+createdb erasmus_dev
+cargo run -- migrate            # apply migrations only
+cargo run -- seed               # seed an empty DB; `seed --reset` wipes and reseeds
+                                # admin@example.com / demo@example.com (password123)
 
-# TypeScript check (no test suite yet)
-npx tsc --noEmit
-
-# Rails console
-bin/rails console
+# Checks (no test suite yet)
+cargo fmt --check && cargo clippy -- -D warnings
+pnpm typecheck                  # tsc --noEmit
+pnpm build                      # vite build → web/dist (served by the Rust binary)
 ```
+
+On this Mac the Command Line Tools linker can't read the default macOS 27 SDK. `bin/dev` detects this and falls back
+to the newest SDK that links; for plain `cargo` commands, prefix `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`.
 
 ## Architecture
 
-Rails 8.1 monolith + React 18 SPA in one repo, one deploy.
+Rust (Axum 0.8 + SQLx 0.8, Postgres) API + React SPA in one repo, one deploy.
 
-**Request flow:** Browser → Rails → `app#show` (catch-all) → React shell → React Router handles client routes. Data comes from JSON endpoints at `/api/v1/...`. The Rails catch-all excludes `/api`, `/assets`, `/rails`, `/up`.
+**Request flow:** Browser → Rust server. `/api/v1/*` → JSON handlers in `server/src/routes/`. `/up` → health check. Everything else → static files from `STATIC_DIR` (default `web/dist`) with `index.html` fallback for React Router. In dev, Vite on :5173 proxies `/api` to :3000.
 
-**Auth:** Cookie session (`session[:user_id]`). `ApplicationController` provides `current_user` / `current_organization`. Every API controller inherits `Api::V1::BaseController` which runs two before-actions: `require_login` and `require_approved_organization`. Skip these selectively when needed (e.g. `AlumniMapController` skips both; `MeController` skips the org check).
+**Auth:** encrypted cookie `erasmus_session` holding the user id (`auth::sign_in` / `auth::sign_out`). Guards are extractors in `server/src/auth.rs`, used as handler arguments:
+- `MaybeUser` — optional (public endpoints: alumni map, participant map_data)
+- `AuthUser` — `require_login` (401) — `/me`, password, org create/show
+- `ApprovedUser` — login + admin or member of an approved org (403 with `{error, status}` otherwise) — most endpoints
+- `AdminUser` — platform admins
 
-**Frontend entry:** `app/javascript/entrypoints/application.tsx` → `App.tsx` (router + `AuthContext`). `useAuth()` gives `{ me, setMe, loading }` anywhere in the tree. `me` is `MeResponse | null` from `GET /api/v1/me`.
+Non-GET `/api` requests must send `X-Requested-With` (CSRF guard in `routes/mod.rs`); `shared/api/client.ts` does this.
+
+**Backend conventions:**
+- Runtime-checked SQL (`sqlx::query_as` + `FromRow`), no compile-time macros, so builds don't need a DB. Dynamic filters use `QueryBuilder`.
+- `params::Params` reads JSON bodies leniently (strings/numbers/null, `{ project: {...} }` or top-level), mirroring Rails params. Updates only touch keys that are present.
+- Validations live on model structs (`models.rs`) and return Rails-style full messages; `error::check(errors)?` turns them into 422 `{ "errors": [...] }`. Single errors use `{ "error": "..." }`.
+- JSON shapes live in `serializers.rs` (`me`, `organization(contact)`, `project(participants, with_org)`, `partnership`). Keep them in sync with `web/src/features/*/types.ts`.
+- Authorization stays in handlers (`user.owner_of(db, org_id)` etc.).
+- Schema changes: add a new file in `server/migrations/` (never edit applied ones).
 
 ## Frontend structure
 
 ```
-app/javascript/
-  App.tsx                         # BrowserRouter, AuthContext, Nav, Protected, all routes
-  features/
-    auth/                         # Login, Register, Waitlist, Landing, Terms + types.ts
-    map/                          # AlumniMap + types.ts, constants.ts (MAP_STYLE, MAP_VISIBILITIES)
-    organization/                 # RegisterOrganization, OrgProfile + types.ts, constants.ts
-    profile/                      # Account, LocationForm + types.ts
-  shared/
-    api/client.ts                 # apiClient (get/post/patch/delete with CSRF)
-    ui/                           # Button, TextField, Select, TextArea, Checkbox, CheckboxGroup, FormError, FormStack
-    constants/countries.ts        # COUNTRIES array + countryName()
-  types.ts / constants.ts / api.ts  # shims — re-export from features/shared; don't add new code here
+web/
+  index.html
+  src/
+    main.tsx                        # entry
+    App.tsx                         # BrowserRouter, AuthContext, Nav, Protected, all routes
+    styles/application.css          # Tailwind v4 + component classes
+    features/
+      auth/                         # Login, Register, Waitlist, Landing, Terms + types.ts
+      map/                          # AlumniMap, ParticipantMap, OrgHeatmap + types.ts, constants.ts
+      organization/                 # RegisterOrganization, OrgProfile
+      opportunities/                # OpportunitiesBoard (open calls + my applications)
+      participants/                 # ParticipantsDirectory
+      partners/                     # PartnersPage
+      profile/                      # Account, LocationForm, ParticipantProfile
+      upcoming/                     # MOCK: UpcomingProjects list + FlightsMap (frontend-only, mockData.ts)
+      explore/                      # MOCK: /app/explore hub, org + participant directories/profiles; data/ holds fictional
+                                    #   datasets + reference.ts (Erasmus+ taxonomies: OID/PIC, KA codes, Youthpass, CEFR, distance bands)
+    shared/
+      api/client.ts                 # apiClient (get/post/patch/delete; sends X-Requested-With)
+      ui/                           # Button, TextField, Select, TextArea, Checkbox, ...
+      constants/countries.ts        # COUNTRIES + countryName()
+    types.ts / constants.ts / api.ts  # shims — re-export from features/shared; don't add new code here
 ```
 
-New features go in `features/<name>/` with co-located `types.ts` and `constants.ts`. Import `apiClient` from `shared/api/client`, UI from `shared/ui`, countries from `shared/constants/countries`.
+New features go in `features/<name>/` with co-located `types.ts` and `constants.ts`. `useAuth()` gives `{ me, setMe, loading }`; `me` comes from `GET /api/v1/me`.
 
-The map route (`/app/alumni-map`) hides the nav by default. `AppRoutes` owns nav visibility state; `Protected` passes it down. The `NavToggleButton` (fixed, top-right) is rendered only on the map route.
-
-## Backend structure
-
-Plain-Ruby serializers in `app/serializers/` — no gems. `OrganizationSerializer.call(org, contact: true/false)` gates OID and member emails behind the `contact` flag (only for own org or accepted connections). `MeSerializer.call(user)` is the standard shape returned after any auth mutation.
-
-**Authorization pattern:** Controllers check `current_user.organization_id == org.id && current_user.org_admin?` directly for owner-only actions. No Pundit yet — keep auth in controllers/models until rules grow.
+The map route (`/app/alumni-map`) hides the nav by default. `AppRoutes` owns nav visibility state; `Protected` passes it down.
 
 ## Data model key points
 
-- `users.organization_id` is the legacy single-org FK used by `MeSerializer` and the waitlist guard. It stays.
-- Multi-org support is via `memberships` (user, organization, role: `owner`|`participant`). A user can own one org (via the FK) and appear as a participant in others via memberships.
-- `projects` belong to an `organization`. `project_participants` joins users to projects.
-- `organizations.status` (`waitlisted` → `approved`|`rejected`) gates access. Only `admin` users bypass this.
-- Array columns (`key_actions`, `expertises`, `languages`) use PostgreSQL native arrays with GIN indexes.
+See `docs/ARCHITECTURE.md` and `docs/database.drawio`.
+
+- Org membership via `memberships` (role `owner`|`participant`); a user owns at most one org (partial unique index).
+- `projects.recruitment_status` (`closed`|`open`|`urgent`|`full`) + `spots` power the open-calls board; `models::close_if_full` flips to `full`.
+- Accepting a `project_application` inserts `project_participants` + participant `memberships` in one transaction.
+- `partnerships` connect two orgs; unique on `LEAST/GREATEST(requester_id, receiver_id)`. Accepted partners see each other's contact info and "connections"-only map pins.
+- `organizations.status` (`waitlisted` → `approved`|`rejected`) gates access; admins bypass.
+- Avatars are stored in `user_avatars` (bytea) and served at `/api/v1/avatars/:user_id?v=<timestamp>`.
+- All FKs cascade on delete.
 
 ## Routes
 
@@ -75,21 +98,45 @@ Plain-Ruby serializers in `app/serializers/` — no gems. `OrganizationSerialize
 POST   /api/v1/session                        # login
 DELETE /api/v1/session                        # logout
 POST   /api/v1/registration                   # sign up
-GET    /api/v1/me                             # current user + org (skips org check)
+GET    /api/v1/me                             # current user + owned org
 DELETE /api/v1/me                             # GDPR delete
-PATCH  /api/v1/me/update_location
-POST   /api/v1/organizations                  # create org (skips org check)
-GET    /api/v1/organizations/:id              # org profile + projects + viewer_role
-POST   /api/v1/organizations/:id/projects     # create project (owner only)
-GET    /api/v1/organizations/:id/projects     # list projects
-GET    /api/v1/alumni_map                     # public map pins (skips both guards)
+PATCH  /api/v1/me/update_location             # location + bio + languages/expertises
+PATCH  /api/v1/me/update_profile              # name (JSON) and/or avatar (multipart)
+DELETE /api/v1/me/avatar
+GET    /api/v1/me/applications                # my project applications
+GET    /api/v1/avatars/:user_id
+GET    /api/v1/organizations                  # approved-org directory (q/country/expertise/key_action)
+POST   /api/v1/organizations                  # create org (owner = current user)
+GET    /api/v1/organizations/:id              # profile + projects + viewer_role + viewer_partnership
+GET    /api/v1/organizations/:id/participant_origins
+GET    /api/v1/organizations/:id/projects
+POST   /api/v1/organizations/:id/projects     # owner only
+PATCH  /api/v1/projects/:id                   # owner only
+DELETE /api/v1/projects/:id                   # owner only
+GET    /api/v1/projects/:id/applications      # owner only
+POST   /api/v1/projects/:id/applications      # apply to an open call
+PATCH  /api/v1/applications/:id/accept        # owner only
+PATCH  /api/v1/applications/:id/decline       # owner only
+DELETE /api/v1/applications/:id               # withdraw own pending application
+GET    /api/v1/opportunities                  # open calls (urgent first; q/venue_country/project_type/key_action/urgent)
+GET    /api/v1/partnerships                   # partners + incoming/outgoing (approved owner only)
+POST   /api/v1/partnerships                   # { organization_id, message }
+PATCH  /api/v1/partnerships/:id/accept        # receiver only
+PATCH  /api/v1/partnerships/:id/decline       # receiver only
+DELETE /api/v1/partnerships/:id               # either side
+GET    /api/v1/participants                   # directory (q/country/language/expertise/organization_id)
+GET    /api/v1/participants/:id
+GET    /api/v1/participants/:id/map_data      # public
+GET    /api/v1/alumni_map                     # public; connections-aware
 PATCH  /api/v1/password
-POST   /api/v1/password_reset
+POST   /api/v1/password_reset                 # emails a link to {APP_URL}/reset-password?token=
 PATCH  /api/v1/password_reset
+GET    /api/v1/admin/organizations            # ?status=
 PATCH  /api/v1/admin/organizations/:id/approve
 PATCH  /api/v1/admin/organizations/:id/reject
+GET    /up
 ```
 
 ## CSS
 
-Tailwind v4 via `@tailwindcss/vite`. Custom tokens in `application.tailwind.css`: `--color-eu-blue: #1f4e9c`, `--color-eu-yellow: #ffd617`. Utility classes defined in `@layer components`: `.nav`, `.card`, `.btn`, `.btn.secondary`, `.btn.danger`, `.badge`, `.badge.open/.urgent/.pending`, `.container`, `.container.wide`, `.muted`, `.error`, `.row`, `.filters`, `.tabs`, `ul.clean`.
+Tailwind v4 via `@tailwindcss/vite`. Custom tokens in `web/src/styles/application.css`: `--color-eu-blue: #1f4e9c`, `--color-eu-yellow: #ffd617`. Component classes in `@layer components`: `.nav`, `.card`, `.btn`, `.btn.secondary`, `.btn.danger`, `.badge`, `.badge.open/.urgent/.pending`, `.container`, `.container.wide`, `.muted`, `.error`, `.row`, `.filters`, `.tabs`, `ul.clean`.

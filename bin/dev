@@ -1,8 +1,24 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
+# Start the Rust API (:3000) and the Vite dev server (:5173). Open http://localhost:5173.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -f .env ] || cp .env.example .env
 
-if ! gem list foreman -i --silent; then
-  echo "Installing foreman..."
-  gem install foreman
+# macOS: if the Command Line Tools linker can't use the default SDK (e.g. CLT older
+# than the newest installed SDK), fall back to the newest SDK that links.
+if [[ "$(uname)" == "Darwin" && -z "${SDKROOT:-}" ]]; then
+  probe() { echo 'int main(void){return 0;}' | SDKROOT="$1" cc -x c - -o /dev/null 2>/dev/null; }
+  if ! probe ""; then
+    for sdk in $(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV); do
+      if probe "$sdk"; then export SDKROOT="$sdk"; echo "bin/dev: using SDKROOT=$SDKROOT"; break; fi
+    done
+  fi
 fi
 
-exec foreman start -f Procfile.dev "$@"
+# Build first so a compile error stops everything instead of leaving Vite up with no API.
+cargo build
+
+trap 'kill 0' EXIT INT TERM
+cargo run &
+npx vite &
+wait

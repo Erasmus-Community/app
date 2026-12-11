@@ -13,9 +13,9 @@
     "isolatedModules": true,
     "noEmit": true,
     "paths": {
-      "@/*": ["./app/javascript/*"]
+      "@/*": ["./web/src/*"]
     }
   },
-  "include": ["app/javascript/**/*.ts", "app/javascript/**/*.tsx"],
+  "include": ["web/src/**/*.ts", "web/src/**/*.tsx"],
   "exclude": ["node_modules"],
 }

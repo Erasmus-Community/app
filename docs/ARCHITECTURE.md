@@ -2,89 +2,74 @@
 
 ## Stack
 
-- Rails 8.1 monolith (Ruby 4.0), PostgreSQL 14+
-- React 18 mounted inside Rails via `jsbundling-rails` + esbuild (single repo, single deploy)
-- Rails serves a single `app#show` shell view; React Router handles client routes; data via JSON endpoints under `/api/v1`
-- Session-based auth (cookies, `has_secure_password`) — no JWT needed in a same-origin monolith
-- Solid Queue/Cache/Cable kept from the default skeleton for production (separate Postgres databases)
-- Hotwire was removed; React is the chosen frontend
+- Rust API server: [Axum 0.8](https://docs.rs/axum) + [SQLx 0.8](https://docs.rs/sqlx) on PostgreSQL 14+
+- React 19 SPA (TypeScript, React Router, Tailwind v4) built with Vite
+- One repo, one deploy: the Rust binary serves `/api/v1/*` and the built SPA (`web/dist`) for every other path
+- Session auth: encrypted, HttpOnly, SameSite=Lax cookie holding the user id; passwords hashed with bcrypt
+- CSRF: state-changing `/api` calls must send `X-Requested-With` (the React client always does)
+- Migrations run automatically when the server starts
 
 ## Layout
 
 ```
-app/
-  controllers/
-    application_controller.rb        # session auth, current_organization
-    app_controller.rb                # React shell (root + catch-all)
-    api/v1/...                       # JSON controllers (one per resource)
-    api/v1/admin/organizations_...   # waitlist approval
-    api/v1/public/vacancies_...      # unauthenticated shareable vacancy page
-  models/
-  serializers/                       # plain-Ruby serializers
-  views/app/show.html.erb            # React mount point
-  javascript/
-    application.jsx                  # entry
-    App.jsx                          # router + auth context
-    pages/...                        # feature slices
-db/migrate/
+server/
+  migrations/                 # SQLx migrations (plain SQL)
+  src/
+    main.rs                   # config (env), pool, migrations, CLI: serve | migrate | seed [--reset]
+    auth.rs                   # session cookie + guards: MaybeUser, AuthUser, ApprovedUser, AdminUser
+    models.rs                 # row structs, shared queries, validations
+    serializers.rs            # JSON shapes (me, organization, project, partnership)
+    params.rs                 # lenient Rails-style params over a JSON body
+    error.rs                  # AppError → { error } / { errors: [] } responses
+    mailer.rs                 # password-reset mail (SMTP, or logged in dev)
+    seed.rs                   # development data
+    routes/                   # one module per resource; router in routes/mod.rs
+web/
+  index.html
+  src/                        # React app (see CLAUDE.md for feature layout)
 ```
 
 ## Data model
 
+See [database.drawio](database.drawio) for the diagram.
+
 ```
+users
+  name, email (unique on lower(email)), password_digest, admin,
+  bio, current_city, current_country(ISO2), latitude, longitude,
+  map_visibility: everyone|connections, languages text[], expertises text[],
+  reset_password_token (SHA-256 of the emailed token), reset_password_sent_at
+
+user_avatars                     # one image per user, stored in Postgres
+  user_id PK/FK, content_type, data bytea
+
 organizations
   name, country(ISO2), oid, website, description,
-  status: waitlisted|approved|rejected (default waitlisted),
-  key_actions text[] (KA1/KA2/KA3), expertises text[], languages text[]
+  status: waitlisted|approved|rejected, key_actions/expertises/languages text[]
 
-users
-  organization_id FK, name, email (unique, lower-indexed), password_digest,
-  org_role: member|org_admin, admin: boolean (platform admin)
+memberships                      # user ↔ organization
+  user_id, organization_id, role: owner|participant
+  unique (user_id, organization_id); a user owns at most one org (partial unique index)
 
-connections                          # contact exchange
-  requester_id -> organizations, addressee_id -> organizations,
-  status: pending|accepted|declined, message
-  unique (requester_id, addressee_id); contacts revealed only when accepted
+partnerships                     # organization ↔ organization
+  requester_id, receiver_id, status: pending|accepted|declined, message
+  unique on (LEAST, GREATEST) of the pair; no self-partnerships
 
 projects
-  organization_id FK (lead), title, key_action, project_type
-  (youth_exchange|training_course|job_shadowing|strategic_partnership|other),
-  venue_country, starts_on, ends_on, description,
-  status: planning|ongoing|completed
+  organization_id, title, project_type, key_action, venue_country,
+  starts_on, ends_on, description, recruitment_status: closed|open|urgent|full, spots
 
-project_partnerships                 # shared workspace membership
-  project_id, organization_id, unique pair
-
-vacancies                            # participant recruitment
-  project_id FK, title, slots, participant_profile, countries text[] (eligible sending),
-  deadline, urgent: boolean, status: open|filled|expired,
-  public_token (unique, has_secure_token, shareable public page)
-
-vacancy_interests
-  vacancy_id, organization_id, participant_count, message,
-  status: pending|accepted|declined; unique (vacancy_id, organization_id)
-
-project_tasks                        # tools slice
-  project_id, title, due_on, completed_at, assignee_organization_id (nullable)
-
-project_resources
-  project_id, organization_id (who added), title, url, kind: link|file
-
-roster_entries                       # participant roster (minimal PII — GDPR)
-  project_id, organization_id (sending org), full_name, email, notes
+project_participants             # user ↔ project
+project_applications             # user applies to a recruiting project
+  status: pending|accepted|declined, message; unique (project_id, user_id)
 ```
+
+All foreign keys are `ON DELETE CASCADE`.
 
 ## Key rules
 
-- Every authenticated request requires `current_user.organization.approved?` except the waitlist status screen (`/api/v1/me`) and admin endpoints.
-- Contact details (OID, member emails) are serialized only for the own org or accepted connections.
-- Urgent vacancies sort first on the board; the `public_token` page is the only unauthenticated read.
-- Project workspace endpoints authorize via `project_partnerships` (lead org always has access); only the lead org manages partners and vacancies.
-- Partners can only be added from the org's accepted-connection network.
-- Authorization kept in controllers/models for MVP; introduce Pundit when rules grow.
-
-## Future (out of MVP)
-
-- Solid Queue email notifications for urgent vacancies (country-matched)
-- Participant accounts, automated partner matching, in-app chat
-- Active Storage for file uploads (MVP stores links; the `kind` column anticipates files)
+- Most endpoints require the user to be an admin or a member of an approved organization (`ApprovedUser`). `/me`, org creation/profile and password endpoints only need a login; the alumni map, participant map pins and password reset are public.
+- Contact details (OID, member emails) are serialized only for the viewer's own org or an accepted partner.
+- "connections"-only map pins are visible to members of the same org or of accepted partner orgs.
+- Accepting an application adds a project participant + participant membership in one transaction, and flips the project to `full` once spots run out.
+- Deleting your account (GDPR) also deletes an owned organization that has no members left.
