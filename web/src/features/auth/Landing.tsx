@@ -81,7 +81,7 @@ const steps: [string, string][] = [
   ],
 ];
 
-function Stars() {
+export function Stars() {
   const stars = Array.from({ length: 12 }, (_, i) => {
     const angle = (i / 12) * 2 * Math.PI - Math.PI / 2;
     const x = 50 + 38 * Math.cos(angle);

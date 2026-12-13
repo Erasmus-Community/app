@@ -3,13 +3,15 @@ import { Link } from "react-router-dom";
 import { apiClient } from "../../shared/api/client";
 import { COUNTRIES, countryName } from "../../shared/constants/countries";
 import {
+  CATEGORIES,
   KEY_ACTIONS,
   PROJECT_TYPES,
+  categoryLabel,
   projectTypeLabel,
   recruitmentBadgeClass,
   recruitmentLabel,
 } from "../organization/constants";
-import { Button, Checkbox, Select, TextField } from "../../shared/ui";
+import { Button, Checkbox, Select, TextField, useDialog } from "../../shared/ui";
 import type { MyApplication, Opportunity } from "./types";
 
 // ── Opportunity card ─────────────────────────────────────────────
@@ -24,9 +26,18 @@ function OpportunityCard({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const o = opportunity;
+  const dialog = useDialog();
 
   const apply = async () => {
-    const message = window.prompt("Tell the organization why you want to join (optional):") ?? undefined;
+    const text = await dialog.prompt({
+      title: `Apply to “${o.title}”`,
+      label: "Why do you want to join? (optional)",
+      placeholder: "Your motivation, relevant experience, languages…",
+      multiline: true,
+      confirmLabel: "Send application",
+    });
+    if (text === null) return;
+    const message = text || undefined;
     setApplying(true);
     setError(null);
     try {
@@ -43,7 +54,7 @@ function OpportunityCard({
     <div className="card">
       <div className="row mb-1">
         <div>
-          <strong>{o.title}</strong>
+          <Link to={`/app/projects/${o.id}`} className="font-semibold hover:underline">{o.title}</Link>
           <span className={`${recruitmentBadgeClass(o.recruitment_status)} ml-2`}>
             {recruitmentLabel(o.recruitment_status)}
           </span>
@@ -80,6 +91,7 @@ function OpportunityCard({
       <div className="mb-1 flex flex-wrap gap-1">
         <span className="badge">{o.key_action}</span>
         <span className="badge">{projectTypeLabel(o.project_type)}</span>
+        {o.categories.map((c) => <span key={c} className="badge open">{categoryLabel(c)}</span>)}
       </div>
       {o.description && <p className="my-2 text-sm">{o.description}</p>}
       {error && <p className="error text-xs">{error}</p>}
@@ -91,6 +103,7 @@ function OpportunityCard({
 
 function MyApplications({ refreshKey }: { refreshKey: number }) {
   const [applications, setApplications] = useState<MyApplication[]>([]);
+  const dialog = useDialog();
 
   const load = useCallback(() => {
     apiClient.get<MyApplication[]>("/api/v1/me/applications").then(setApplications).catch(() => {});
@@ -99,7 +112,13 @@ function MyApplications({ refreshKey }: { refreshKey: number }) {
   useEffect(() => { load(); }, [load, refreshKey]);
 
   const withdraw = async (id: number) => {
-    if (!window.confirm("Withdraw this application?")) return;
+    const ok = await dialog.confirm({
+      title: "Withdraw application?",
+      message: "The organization will no longer see it. You can apply again while the call is open.",
+      confirmLabel: "Withdraw",
+      danger: true,
+    });
+    if (!ok) return;
     await apiClient.delete(`/api/v1/applications/${id}`);
     load();
   };
@@ -113,7 +132,7 @@ function MyApplications({ refreshKey }: { refreshKey: number }) {
         {applications.map((a) => (
           <li key={a.id} className="flex flex-wrap items-center gap-2 border-b border-gray-100 py-2 text-sm last:border-0">
             <div className="min-w-0 flex-1">
-              <span className="font-medium">{a.project.title}</span>
+              <Link to={`/app/projects/${a.project.id}`} className="font-medium hover:underline">{a.project.title}</Link>
               <span className="muted ml-2 text-xs">
                 <Link to={`/app/organizations/${a.project.organization.id}`} className="hover:underline">
                   {a.project.organization.name}
@@ -143,6 +162,7 @@ export default function OpportunitiesBoard() {
   const [venueCountry, setVenueCountry] = useState("");
   const [projectType, setProjectType] = useState("");
   const [keyAction, setKeyAction] = useState("");
+  const [category, setCategory] = useState("");
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -157,6 +177,7 @@ export default function OpportunitiesBoard() {
       if (venueCountry) params.set("venue_country", venueCountry);
       if (projectType) params.set("project_type", projectType);
       if (keyAction) params.set("key_action", keyAction);
+      if (category) params.set("category", category);
       if (urgentOnly) params.set("urgent", "true");
       setOpportunities(await apiClient.get<Opportunity[]>(`/api/v1/opportunities?${params.toString()}`));
     } catch (err) {
@@ -164,7 +185,7 @@ export default function OpportunitiesBoard() {
     } finally {
       setLoading(false);
     }
-  }, [q, venueCountry, projectType, keyAction, urgentOnly]);
+  }, [q, venueCountry, projectType, keyAction, category, urgentOnly]);
 
   useEffect(() => {
     const t = setTimeout(load, q ? 300 : 0);
@@ -202,6 +223,7 @@ export default function OpportunitiesBoard() {
           options={KEY_ACTIONS.map((k) => [k, k] as [string, string])}
           placeholder="All"
         />
+        <Select label="Erasmus+ priority" value={category} onChange={(e) => setCategory(e.target.value)} options={CATEGORIES} placeholder="All priorities" />
         <Checkbox label="Urgent only" checked={urgentOnly} onChange={(e) => setUrgentOnly(e.target.checked)} />
       </div>
 

@@ -48,6 +48,11 @@ pub async fn index(
             .push_bind(v.to_string())
             .push(" = ANY(o.key_actions)");
     }
+    if let Some(v) = q.present("category") {
+        qb.push(" AND ")
+            .push_bind(v.to_string())
+            .push(" = ANY(o.categories)");
+    }
     qb.push(" ORDER BY o.name LIMIT 200");
     let orgs: Vec<Organization> = qb.build_query_as().fetch_all(&state.db).await?;
 
@@ -96,6 +101,8 @@ pub async fn show(
     };
     let partnered = partnership.as_ref().is_some_and(|p| p.status == "accepted");
     let insider = viewer_role.is_some() || partnered;
+    // Applications in preparation and rejected ones stay inside the network.
+    let sees_unfunded = insider || user.admin;
 
     let projects: Vec<Project> = sqlx::query_as(&format!(
         "{PROJECT_SELECT} WHERE p.organization_id = $1 ORDER BY p.starts_on DESC"
@@ -103,6 +110,10 @@ pub async fn show(
     .bind(org.id)
     .fetch_all(&state.db)
     .await?;
+    let projects: Vec<Project> = projects
+        .into_iter()
+        .filter(|p| sees_unfunded || p.funded())
+        .collect();
     let ids: Vec<i64> = projects.iter().map(|p| p.id).collect();
     let participants = if insider {
         participants_by_project(&state.db, &ids).await?
@@ -178,13 +189,15 @@ pub async fn create(
         key_actions: p.str_array("key_actions"),
         expertises: p.str_array("expertises"),
         languages: p.str_array("languages"),
+        categories: p.str_array("categories"),
     };
     check(org.validate())?;
 
     let mut tx = state.db.begin().await?;
     let org_id: i64 = sqlx::query_scalar(
         "INSERT INTO organizations (name, country, oid, website, description, key_actions, \
-         expertises, languages) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+         expertises, languages, categories) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         RETURNING id",
     )
     .bind(&org.name)
     .bind(&org.country)
@@ -194,6 +207,7 @@ pub async fn create(
     .bind(&org.key_actions)
     .bind(&org.expertises)
     .bind(&org.languages)
+    .bind(&org.categories)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
@@ -209,6 +223,59 @@ pub async fn create(
     Ok((
         StatusCode::CREATED,
         Json(serializers::me(&state.db, &user).await?),
+    ))
+}
+
+/// PATCH /api/v1/organizations/:id  { organization: {...} } (owner only)
+/// Name, country and OID stay fixed after registration (they were reviewed).
+pub async fn update(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<i64>,
+    params: Params,
+) -> AppResult<Json<Value>> {
+    let mut org = Organization::find(&state.db, id).await?;
+    if !user.owner_of(&state.db, org.id).await? {
+        return Err(AppError::forbidden(
+            "Only organization owners can edit the profile",
+        ));
+    }
+    let p = params.scoped("organization");
+    if p.has("website") {
+        org.website = p.presence("website");
+    }
+    if p.has("description") {
+        org.description = p.presence("description");
+    }
+    if p.has("key_actions") {
+        org.key_actions = p.str_array("key_actions");
+    }
+    if p.has("expertises") {
+        org.expertises = p.str_array("expertises");
+    }
+    if p.has("languages") {
+        org.languages = p.str_array("languages");
+    }
+    if p.has("categories") {
+        org.categories = p.str_array("categories");
+    }
+    check(org.validate())?;
+
+    sqlx::query(
+        "UPDATE organizations SET website = $2, description = $3, key_actions = $4, \
+         expertises = $5, languages = $6, categories = $7, updated_at = now() WHERE id = $1",
+    )
+    .bind(org.id)
+    .bind(&org.website)
+    .bind(&org.description)
+    .bind(&org.key_actions)
+    .bind(&org.expertises)
+    .bind(&org.languages)
+    .bind(&org.categories)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(
+        serializers::organization(&state.db, &org, true).await?,
     ))
 }
 

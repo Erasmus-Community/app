@@ -3,9 +3,69 @@ import { Link } from "react-router-dom";
 import { apiClient } from "../../shared/api/client";
 import { useAuth } from "../../App";
 import { COUNTRIES, countryName } from "../../shared/constants/countries";
-import { EXPERTISES } from "../organization/constants";
-import { Button, Select, TextField } from "../../shared/ui";
+import { CATEGORIES, EXPERTISES, categoryLabel } from "../organization/constants";
+import { Button, Select, TextField, useDialog } from "../../shared/ui";
 import type { DirectoryOrg, PartnershipEntry, PartnershipsResponse } from "./types";
+import type { ProjectInvitation } from "../projects/types";
+import { FUNDING_LABELS, fundingBadgeClass } from "../organization/constants";
+
+// ── Consortium invitations (grant applications) ──────────────────
+
+function ProjectInvitations() {
+  const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    apiClient.get<ProjectInvitation[]>("/api/v1/me/project_invitations").then(setInvitations).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const respond = async (inv: ProjectInvitation, action: "accept" | "decline") => {
+    setError(null);
+    try {
+      await apiClient.patch(`/api/v1/projects/${inv.project.id}/partners/${inv.organization_id}/${action}`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  // Only applications still being built or awaiting a decision are actionable/relevant here.
+  const relevant = invitations.filter(
+    (i) => i.status !== "declined" && (i.project.funding_status === "preparing" || i.project.funding_status === "submitted"),
+  );
+  if (relevant.length === 0) return null;
+
+  return (
+    <div className="card mb-4">
+      <h2 className="mt-0">Project applications you're part of</h2>
+      <ul className="clean">
+        {relevant.map((inv) => (
+          <li key={inv.project.id} className="flex flex-wrap items-center gap-2 border-b border-gray-100 py-2 text-sm last:border-0">
+            <div className="min-w-0 flex-1">
+              <Link to={`/app/projects/${inv.project.id}`} className="font-medium hover:underline">{inv.project.title}</Link>
+              <span className="muted ml-2 text-xs">
+                coordinated by {inv.project.organization.name} ({countryName(inv.project.organization.country)})
+                {inv.project.submission_deadline && <> · deadline {inv.project.submission_deadline}</>}
+              </span>
+              {inv.message && inv.status === "invited" && <p className="muted my-0.5 text-xs italic">“{inv.message}”</p>}
+            </div>
+            <span className={fundingBadgeClass(inv.project.funding_status)}>{FUNDING_LABELS[inv.project.funding_status]}</span>
+            {inv.status === "invited" && inv.project.funding_status === "preparing" ? (
+              <>
+                <Button className="px-3 py-1 text-xs" onClick={() => respond(inv, "accept")}>Join</Button>
+                <Button variant="secondary" className="px-3 py-1 text-xs" onClick={() => respond(inv, "decline")}>Decline</Button>
+              </>
+            ) : (
+              <span className="badge open">{inv.status}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {error && <p className="error text-xs">{error}</p>}
+    </div>
+  );
+}
 
 // ── Partnership row ──────────────────────────────────────────────
 
@@ -55,9 +115,11 @@ function PartnershipRow({
 
 function OrgDirectory({ onRequested }: { onRequested: () => void }) {
   const [orgs, setOrgs] = useState<DirectoryOrg[]>([]);
+  const dialog = useDialog();
   const [q, setQ] = useState("");
   const [country, setCountry] = useState("");
   const [expertise, setExpertise] = useState("");
+  const [category, setCategory] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState<number | null>(null);
@@ -70,6 +132,7 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
       if (q.trim()) params.set("q", q.trim());
       if (country) params.set("country", country);
       if (expertise) params.set("expertise", expertise);
+      if (category) params.set("category", category);
       const data = await apiClient.get<DirectoryOrg[]>(`/api/v1/organizations?${params.toString()}`);
       setOrgs(data);
     } catch (err) {
@@ -77,7 +140,7 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
     } finally {
       setLoading(false);
     }
-  }, [q, country, expertise]);
+  }, [q, country, expertise, category]);
 
   useEffect(() => {
     const t = setTimeout(load, q ? 300 : 0);
@@ -85,7 +148,16 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
   }, [load, q]);
 
   const requestPartnership = async (org: DirectoryOrg) => {
-    const message = window.prompt(`Add a short message to ${org.name} (optional):`) ?? undefined;
+    const text = await dialog.prompt({
+      title: `Partner with ${org.name}`,
+      message: "Once they accept, you'll see each other's contact details and connections-only map pins.",
+      label: "Message (optional)",
+      placeholder: "Introduce your organization and what you'd like to do together…",
+      multiline: true,
+      confirmLabel: "Send request",
+    });
+    if (text === null) return;
+    const message = text || undefined;
     setRequesting(org.id);
     try {
       await apiClient.post("/api/v1/partnerships", { organization_id: org.id, message });
@@ -117,6 +189,13 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
           options={EXPERTISES.map((x) => [x, x] as [string, string])}
           placeholder="All expertises"
         />
+        <Select
+          label="Erasmus+ priority"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          options={CATEGORIES}
+          placeholder="All priorities"
+        />
       </div>
       {error && <p className="error">{error}</p>}
       {loading ? (
@@ -131,6 +210,7 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
                 <Link to={`/app/organizations/${org.id}`} className="font-medium hover:underline">{org.name}</Link>
                 <span className="muted ml-2 text-xs">{countryName(org.country)}</span>
                 <div className="mt-0.5 flex flex-wrap gap-1">
+                  {org.categories.map((c) => <span key={c} className="badge open">{categoryLabel(c)}</span>)}
                   {org.expertises.slice(0, 4).map((x) => <span key={x} className="badge">{x}</span>)}
                 </div>
               </div>
@@ -164,6 +244,7 @@ function OrgDirectory({ onRequested }: { onRequested: () => void }) {
 
 export default function PartnersPage() {
   const { me } = useAuth();
+  const dialog = useDialog();
   const [data, setData] = useState<PartnershipsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -192,8 +273,14 @@ export default function PartnersPage() {
 
   const accept = (id: number) => act(() => apiClient.patch(`/api/v1/partnerships/${id}/accept`));
   const decline = (id: number) => act(() => apiClient.patch(`/api/v1/partnerships/${id}/decline`));
-  const remove = (id: number) => {
-    if (!window.confirm("Remove this partnership request/partnership?")) return;
+  const remove = async (id: number) => {
+    const ok = await dialog.confirm({
+      title: "Remove partnership?",
+      message: "You'll lose access to each other's contact details and connections-only map pins. You can send a new request later.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     act(() => apiClient.delete(`/api/v1/partnerships/${id}`));
   };
 
@@ -217,6 +304,8 @@ export default function PartnersPage() {
         Partner organizations can see each other's contact details and connections-only map pins.
       </p>
       {error && <p className="error">{error}</p>}
+
+      <ProjectInvitations />
 
       {data && data.incoming.length > 0 && (
         <div className="card mb-4">

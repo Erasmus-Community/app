@@ -33,6 +33,42 @@ pub const EXPERTISES: &[&str] = &[
     "rural",
 ];
 
+/// Erasmus+ priority areas used to categorize organizations and projects.
+pub const CATEGORIES: &[&str] = &[
+    "inclusion",
+    "green",
+    "digital",
+    "participation",
+    "health_sport",
+    "culture",
+    "employability",
+    "education",
+];
+
+/// Grant application lifecycle: preparing → submitted → approved | rejected.
+pub const FUNDING_STATUSES: &[&str] = &["preparing", "submitted", "approved", "rejected"];
+
+/// Checklist the host ticks off before submitting the application.
+pub const SUBMISSION_STEPS: &[&str] = &[
+    "concept",
+    "mandates",
+    "budget",
+    "timetable",
+    "form",
+    "declaration",
+];
+
+/// "Categories contains unknown values: x, y" when any value is outside `CATEGORIES`.
+pub fn unknown_categories(categories: &[String]) -> Option<String> {
+    let unknown: Vec<&str> = categories
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !CATEGORIES.contains(c))
+        .collect();
+    (!unknown.is_empty())
+        .then(|| format!("Categories contains unknown values: {}", unknown.join(", ")))
+}
+
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$",
@@ -204,7 +240,7 @@ pub async fn verify_password(password: &str, digest: &str) -> bool {
 // ── Organizations ──────────────────────────────────────────────────────────
 
 pub const ORG_COLUMNS: &str = "o.id, o.name, o.country, o.oid, o.website, o.description, \
-    o.status, o.key_actions, o.expertises, o.languages";
+    o.status, o.key_actions, o.expertises, o.languages, o.categories";
 
 #[derive(Debug, Clone, FromRow)]
 pub struct Organization {
@@ -218,6 +254,7 @@ pub struct Organization {
     pub key_actions: Vec<String>,
     pub expertises: Vec<String>,
     pub languages: Vec<String>,
+    pub categories: Vec<String>,
 }
 
 /// Compact `{ id, name, country }` reference used across listings.
@@ -275,6 +312,7 @@ impl Organization {
                 unknown.join(", ")
             ));
         }
+        errors.extend(unknown_categories(&self.categories));
         errors
     }
 
@@ -334,7 +372,11 @@ pub async fn primary_orgs(db: &PgPool, user_ids: &[i64]) -> sqlx::Result<HashMap
 
 pub const PROJECT_SELECT: &str = "SELECT p.id, p.organization_id, p.title, p.project_type, \
     p.key_action, p.venue_country, p.starts_on, p.ends_on, p.description, \
-    p.recruitment_status, p.spots, \
+    p.recruitment_status, p.spots, p.objectives, p.categories, p.concluded_at, \
+    p.funding_status, p.submission_deadline, p.application_url, p.application_reference, \
+    p.submission_steps_done, p.submitted_at, p.decided_at, p.grant_amount, p.decision_note, \
+    (SELECT count(*) FROM project_partners x WHERE x.project_id = p.id AND x.status = 'confirmed') \
+      AS confirmed_partners_count, \
     (SELECT count(*) FROM project_participants pp WHERE pp.project_id = p.id) AS participants_count, \
     o.name AS org_name, o.country AS org_country \
     FROM projects p JOIN organizations o ON o.id = p.organization_id";
@@ -352,6 +394,19 @@ pub struct Project {
     pub description: Option<String>,
     pub recruitment_status: String,
     pub spots: Option<i32>,
+    pub objectives: Vec<String>,
+    pub categories: Vec<String>,
+    pub concluded_at: Option<DateTime<Utc>>,
+    pub funding_status: String,
+    pub submission_deadline: Option<NaiveDate>,
+    pub application_url: Option<String>,
+    pub application_reference: Option<String>,
+    pub submission_steps_done: Vec<String>,
+    pub submitted_at: Option<DateTime<Utc>>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub grant_amount: Option<i32>,
+    pub decision_note: Option<String>,
+    pub confirmed_partners_count: i64,
     pub participants_count: i64,
     pub org_name: String,
     pub org_country: String,
@@ -366,6 +421,20 @@ impl Project {
             .ok_or(AppError::NotFound)
     }
 
+    /// Approved by the National Agency: has budget and can run.
+    pub fn funded(&self) -> bool {
+        self.funding_status == "approved"
+    }
+
+    /// Steps of `SUBMISSION_STEPS` not ticked off yet.
+    pub fn missing_steps(&self) -> Vec<&'static str> {
+        SUBMISSION_STEPS
+            .iter()
+            .copied()
+            .filter(|s| !self.submission_steps_done.iter().any(|d| d == s))
+            .collect()
+    }
+
     pub fn recruiting(&self) -> bool {
         RECRUITING_STATUSES.contains(&self.recruitment_status.as_str())
     }
@@ -373,6 +442,18 @@ impl Project {
     pub fn spots_left(&self) -> Option<i64> {
         self.spots
             .map(|s| (s as i64 - self.participants_count).max(0))
+    }
+
+    /// Where the project is in its lifecycle on `today`:
+    /// "draft" (no dates yet) | "upcoming" | "ongoing" | "past".
+    pub fn phase(&self, today: NaiveDate) -> &'static str {
+        match (self.starts_on, self.ends_on) {
+            (None, None) => "draft",
+            (_, Some(end)) if end < today => "past",
+            (Some(start), _) if start > today => "upcoming",
+            (None, Some(_)) => "upcoming",
+            _ => "ongoing",
+        }
     }
 }
 
@@ -388,6 +469,13 @@ pub struct ProjectFields {
     pub description: Option<String>,
     pub recruitment_status: String,
     pub spots: Option<i32>,
+    pub objectives: Vec<String>,
+    pub categories: Vec<String>,
+    pub funding_status: String,
+    pub submission_deadline: Option<NaiveDate>,
+    pub application_url: Option<String>,
+    pub application_reference: Option<String>,
+    pub submission_steps_done: Vec<String>,
 }
 
 impl From<&Project> for ProjectFields {
@@ -402,6 +490,13 @@ impl From<&Project> for ProjectFields {
             description: p.description.clone(),
             recruitment_status: p.recruitment_status.clone(),
             spots: p.spots,
+            objectives: p.objectives.clone(),
+            categories: p.categories.clone(),
+            funding_status: p.funding_status.clone(),
+            submission_deadline: p.submission_deadline,
+            application_url: p.application_url.clone(),
+            application_reference: p.application_reference.clone(),
+            submission_steps_done: p.submission_steps_done.clone(),
         }
     }
 }
@@ -431,6 +526,26 @@ impl ProjectFields {
             && end < start
         {
             errors.push("Ends on must be after the start date".into());
+        }
+        errors.extend(unknown_categories(&self.categories));
+        if !FUNDING_STATUSES.contains(&self.funding_status.as_str()) {
+            errors.push("Funding status is not included in the list".into());
+        } else if self.funding_status != "approved"
+            && RECRUITING_STATUSES.contains(&self.recruitment_status.as_str())
+        {
+            errors.push("Recruitment can only open once the project is approved".into());
+        }
+        if self
+            .submission_steps_done
+            .iter()
+            .any(|s| !SUBMISSION_STEPS.contains(&s.as_str()))
+        {
+            errors.push("Submission steps contains unknown values".into());
+        }
+        if let Some(url) = &self.application_url
+            && !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            errors.push("Application link must start with http:// or https://".into());
         }
         errors
     }

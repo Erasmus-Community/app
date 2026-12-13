@@ -10,6 +10,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { apiClient } from "./shared/api/client";
+import { DialogProvider } from "./shared/ui";
 import type { MeResponse, AuthContextValue } from "./features/auth/types";
 import Login from "./features/auth/Login";
 import Register from "./features/auth/Register";
@@ -20,6 +21,7 @@ import Account from "./features/profile/Account";
 import ParticipantProfile from "./features/profile/ParticipantProfile";
 import RegisterOrganization from "./features/organization/RegisterOrganization";
 import OrgProfile from "./features/organization/OrgProfile";
+import ProjectDetail from "./features/projects/ProjectDetail";
 import AlumniMap from "./features/map/AlumniMap";
 import ParticipantMap from "./features/map/ParticipantMap";
 import OrgHeatmap from "./features/map/OrgHeatmap";
@@ -33,6 +35,9 @@ import MockOrganizationsDirectory from "./features/explore/OrganizationsDirector
 import MockOrganizationProfile from "./features/explore/OrganizationProfile";
 import MockParticipantsDirectory from "./features/explore/ParticipantsDirectory";
 import MockParticipantProfile from "./features/explore/ParticipantProfile";
+import ProposalsPage from "./features/proposals/ProposalsPage";
+import ProposalBuilder from "./features/proposals/ProposalBuilder";
+import ProposalDetail from "./features/proposals/ProposalDetail";
 
 const AuthContext = createContext<AuthContextValue>({
   me: null,
@@ -99,6 +104,7 @@ function Nav({ visible, onToggle }: { visible: boolean; onToggle: () => void }) 
           <NavLink to="/app/explore">Explore ✨</NavLink>
           <NavLink to="/app/participants">Participants</NavLink>
           <NavLink to="/app/partners">Partners</NavLink>
+          {(me?.user.is_owner || me?.user.admin) && <NavLink to="/app/proposals">Proposals</NavLink>}
           <span className="spacer" />
           {me?.organization ? (
             me.user.is_owner ? (
@@ -237,6 +243,14 @@ function AppRoutes() {
         }
       />
       <Route
+        path="/app/projects/:id"
+        element={
+          <Protected navVisible={navVisible} onNavToggle={toggleNav}>
+            <ProjectDetail />
+          </Protected>
+        }
+      />
+      <Route
         path="/app/alumni-map"
         element={
           loading ? null : me ? (
@@ -362,6 +376,38 @@ function AppRoutes() {
           </Protected>
         }
       />
+      <Route
+        path="/app/proposals"
+        element={
+          <Protected navVisible={navVisible} onNavToggle={toggleNav}>
+            <ProposalsPage />
+          </Protected>
+        }
+      />
+      <Route
+        path="/app/proposals/new"
+        element={
+          <Protected navVisible={navVisible} onNavToggle={toggleNav}>
+            <ProposalBuilder />
+          </Protected>
+        }
+      />
+      <Route
+        path="/app/proposals/:id"
+        element={
+          <Protected navVisible={navVisible} onNavToggle={toggleNav}>
+            <ProposalDetail />
+          </Protected>
+        }
+      />
+      <Route
+        path="/app/proposals/:id/edit"
+        element={
+          <Protected navVisible={navVisible} onNavToggle={toggleNav}>
+            <ProposalBuilder />
+          </Protected>
+        }
+      />
       <Route path="*" element={<Navigate to="/app/alumni-map" replace />} />
     </Routes>
   );
@@ -381,9 +427,11 @@ export default function App() {
 
   return (
     <AuthContext.Provider value={{ me, setMe, loading }}>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <DialogProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </DialogProvider>
     </AuthContext.Provider>
   );
 }

@@ -15,7 +15,7 @@ use fake::{
 use rand::{Rng, seq::IndexedRandom};
 use sqlx::PgPool;
 
-use crate::models::{EXPERTISES, hash_password};
+use crate::models::{CATEGORIES, EXPERTISES, SUBMISSION_STEPS, hash_password};
 
 const PASSWORD: &str = "password123";
 const KEY_ACTIONS: &[&str] = &["KA1", "KA2", "KA3"];
@@ -184,7 +184,8 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
     for (name, country, status) in ORGS {
         let org_id: i64 = sqlx::query_scalar(
             "INSERT INTO organizations (name, country, status, oid, website, description, \
-             key_actions, expertises, languages) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             key_actions, expertises, languages, categories) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              RETURNING id",
         )
         .bind(name)
@@ -204,6 +205,7 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
             );
             langs
         })
+        .bind(pick(&mut rng, CATEGORIES, 1, 3))
         .fetch_one(db)
         .await?;
         let owner_name: String = Name().fake_with_rng(&mut rng);
@@ -252,11 +254,23 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
     for &org_id in &approved_orgs {
         for _ in 0..rng.random_range(2..=3) {
             let starts = today + Duration::days(rng.random_range(-730..=180));
+            let ends = starts + Duration::days(rng.random_range(5..=14));
+            let objectives: Vec<String> = (0..rng.random_range(2..=4))
+                .map(|_| {
+                    Sentence(5..9)
+                        .fake_with_rng::<String, _>(&mut rng)
+                        .trim_end_matches('.')
+                        .to_string()
+                })
+                .collect();
+            // Most past projects have been wrapped up by their NGO.
+            let concluded_at = (ends < today && rng.random_bool(0.7)).then(Utc::now);
             let title: String = Sentence(4..5).fake_with_rng(&mut rng);
             let project_id: i64 = sqlx::query_scalar(
                 "INSERT INTO projects (organization_id, title, project_type, key_action, \
-                 venue_country, starts_on, ends_on, description) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+                 venue_country, starts_on, ends_on, description, objectives, categories, \
+                 concluded_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
             )
             .bind(org_id)
             .bind(title.trim_end_matches('.'))
@@ -264,8 +278,11 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
             .bind(*KEY_ACTIONS.choose(&mut rng).unwrap())
             .bind(*VENUES.choose(&mut rng).unwrap())
             .bind(starts)
-            .bind(starts + Duration::days(rng.random_range(5..=14)))
+            .bind(ends)
             .bind(Paragraph(2..3).fake_with_rng::<String, _>(&mut rng))
+            .bind(objectives)
+            .bind(pick(&mut rng, CATEGORIES, 1, 3))
+            .bind(concluded_at)
             .fetch_one(db)
             .await?;
             let n = rng.random_range(3..=6);
@@ -283,6 +300,96 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
                 )
                 .bind(user_id)
                 .bind(org_id)
+                .execute(db)
+                .await?;
+            }
+        }
+    }
+
+    // Grant applications: each approved org has one in the works and one that was
+    // rejected (most Erasmus+ applications are).
+    for (i, &org_id) in approved_orgs.iter().enumerate() {
+        let others: Vec<i64> = approved_orgs
+            .iter()
+            .copied()
+            .filter(|&o| o != org_id)
+            .collect();
+        for (status, offset) in [
+            (if i % 2 == 0 { "preparing" } else { "submitted" }, 150),
+            ("rejected", -120),
+        ] {
+            let starts = today + Duration::days(offset + rng.random_range(0..=60));
+            let deadline = if status == "rejected" {
+                today + Duration::days(offset - 150)
+            } else {
+                today + Duration::days(rng.random_range(10..=45))
+            };
+            let steps: Vec<&str> = if status == "preparing" {
+                SUBMISSION_STEPS[..rng.random_range(1..SUBMISSION_STEPS.len())].to_vec()
+            } else {
+                SUBMISSION_STEPS.to_vec()
+            };
+            let title: String = Sentence(3..5).fake_with_rng(&mut rng);
+            let project_id: i64 = sqlx::query_scalar(
+                "INSERT INTO projects (organization_id, title, project_type, key_action, \
+                 venue_country, starts_on, ends_on, description, objectives, categories, \
+                 funding_status, submission_deadline, application_url, application_reference, \
+                 submission_steps_done, submitted_at, decided_at, decision_note) \
+                 VALUES ($1, $2, $3, 'KA1', $4, $5, $6, $7, $8, $9, $10, $11, \
+                 'https://webgate.ec.europa.eu/erasmus-esc/index/', $12, $13, \
+                 CASE WHEN $10 <> 'preparing' THEN now() - interval '30 days' END, \
+                 CASE WHEN $10 = 'rejected' THEN now() - interval '5 days' END, $14) RETURNING id",
+            )
+            .bind(org_id)
+            .bind(title.trim_end_matches('.'))
+            .bind(
+                *["youth_exchange", "training_course"]
+                    .choose(&mut rng)
+                    .unwrap(),
+            )
+            .bind(*VENUES.choose(&mut rng).unwrap())
+            .bind(starts)
+            .bind(starts + Duration::days(rng.random_range(6..=10)))
+            .bind(Paragraph(2..3).fake_with_rng::<String, _>(&mut rng))
+            .bind(
+                (0..3)
+                    .map(|_| {
+                        Sentence(5..8)
+                            .fake_with_rng::<String, _>(&mut rng)
+                            .trim_end_matches('.')
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .bind(pick(&mut rng, CATEGORIES, 1, 2))
+            .bind(status)
+            .bind(deadline)
+            .bind(
+                (status != "preparing")
+                    .then(|| format!("KA152-YOU-{:06}", rng.random_range(0..999_999))),
+            )
+            .bind(steps)
+            .bind((status == "rejected").then_some(
+                "Score 58/100 (threshold 60). Evaluators asked for a clearer dissemination plan \
+                 and stronger involvement of participants with fewer opportunities.",
+            ))
+            .fetch_one(db)
+            .await?;
+            for (j, &partner) in others.choose_multiple(&mut rng, 3).enumerate() {
+                let partner_status = match (status, j) {
+                    ("preparing", 0) => "confirmed",
+                    ("preparing", 1) => "invited",
+                    ("preparing", _) => "declined",
+                    _ => "confirmed",
+                };
+                sqlx::query(
+                    "INSERT INTO project_partners (project_id, organization_id, status, message) \
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(project_id)
+                .bind(partner)
+                .bind(partner_status)
+                .bind("Would you join our consortium as a sending organization?")
                 .execute(db)
                 .await?;
             }
@@ -329,11 +436,13 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
             .await?;
     }
 
-    // Open calls: future projects alternate open / urgent.
-    let future: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM projects WHERE starts_on > CURRENT_DATE ORDER BY id")
-            .fetch_all(db)
-            .await?;
+    // Open calls: future funded projects alternate open / urgent.
+    let future: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE starts_on > CURRENT_DATE \
+         AND funding_status = 'approved' ORDER BY id",
+    )
+    .fetch_all(db)
+    .await?;
     for (i, id) in future.iter().enumerate() {
         sqlx::query("UPDATE projects SET recruitment_status = $2, spots = $3 WHERE id = $1")
             .bind(id)
@@ -361,6 +470,8 @@ pub async fn run(db: &PgPool, reset: bool) -> anyhow::Result<()> {
         .execute(db)
         .await?;
     }
+
+    crate::seed_proposals::run(db, &approved_orgs).await?;
 
     let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organizations), \

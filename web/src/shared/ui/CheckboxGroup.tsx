@@ -6,6 +6,8 @@ interface CheckboxGroupProps {
   options: string[];
   selected?: string[];
   onChange: (selected: string[]) => void;
+  /** Display text for a value (defaults to the value itself) */
+  labelFor?: (value: string) => string;
 }
 
 export default function CheckboxGroup({
@@ -13,6 +15,7 @@ export default function CheckboxGroup({
   options,
   selected = [],
   onChange,
+  labelFor,
 }: CheckboxGroupProps) {
   const toggle = (value: string) => {
     onChange(
@@ -30,7 +33,7 @@ export default function CheckboxGroup({
           key={opt}
           checked={selected.includes(opt)}
           onChange={() => toggle(opt)}
-          label={opt}
+          label={labelFor ? labelFor(opt) : opt}
         />
       ))}
     </fieldset>

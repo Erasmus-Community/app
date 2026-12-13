@@ -66,6 +66,7 @@ web/
       participants/                 # ParticipantsDirectory
       partners/                     # PartnersPage
       profile/                      # Account, LocationForm, ParticipantProfile
+      proposals/                    # Feature proposals: list + vote, builder (live preview), detail + admin triage
       upcoming/                     # MOCK: UpcomingProjects list + FlightsMap (frontend-only, mockData.ts)
       explore/                      # MOCK: /app/explore hub, org + participant directories/profiles; data/ holds fictional
                                     #   datasets + reference.ts (Erasmus+ taxonomies: OID/PIC, KA codes, Youthpass, CEFR, distance bands)
@@ -85,6 +86,12 @@ The map route (`/app/alumni-map`) hides the nav by default. `AppRoutes` owns nav
 See `docs/ARCHITECTURE.md` and `docs/database.drawio`.
 
 - Org membership via `memberships` (role `owner`|`participant`); a user owns at most one org (partial unique index).
+- `projects` have a derived `phase` (`draft`|`upcoming`|`ongoing`|`past`, from dates) and `concluded_at`, set by the host NGO
+  once a past project is wrapped up. `categories` (projects + orgs) are the Erasmus+ priorities in `models::CATEGORIES`.
+- `projects.funding_status` (`preparing` → `submitted` → `approved`|`rejected`; `reopen` goes back to preparing) is the
+  Erasmus+ grant application stage. Only `approved` projects recruit, run and can be concluded; unfunded ones are
+  visible only to the host's members, accepted partners and consortium orgs (`funding::can_view_unfunded`).
+  Submitting needs a confirmed `project_partners` row and every `models::SUBMISSION_STEPS` key ticked off.
 - `projects.recruitment_status` (`closed`|`open`|`urgent`|`full`) + `spots` power the open-calls board; `models::close_if_full` flips to `full`.
 - Accepting a `project_application` inserts `project_participants` + participant `memberships` in one transaction.
 - `partnerships` connect two orgs; unique on `LEAST/GREATEST(requester_id, receiver_id)`. Accepted partners see each other's contact info and "connections"-only map pins.
@@ -105,20 +112,28 @@ PATCH  /api/v1/me/update_profile              # name (JSON) and/or avatar (multi
 DELETE /api/v1/me/avatar
 GET    /api/v1/me/applications                # my project applications
 GET    /api/v1/avatars/:user_id
-GET    /api/v1/organizations                  # approved-org directory (q/country/expertise/key_action)
+GET    /api/v1/organizations                  # approved-org directory (q/country/expertise/key_action/category)
 POST   /api/v1/organizations                  # create org (owner = current user)
 GET    /api/v1/organizations/:id              # profile + projects + viewer_role + viewer_partnership
+PATCH  /api/v1/organizations/:id              # owner only; website/description/key_actions/expertises/languages/categories
 GET    /api/v1/organizations/:id/participant_origins
 GET    /api/v1/organizations/:id/projects
 POST   /api/v1/organizations/:id/projects     # owner only
+GET    /api/v1/projects/:id                   # project page (participants for members/partners/participants)
 PATCH  /api/v1/projects/:id                   # owner only
+PATCH  /api/v1/projects/:id/conclude          # owner only, past funded projects; { concluded: bool }
+PATCH  /api/v1/projects/:id/funding           # owner; { action: submit|approve|reject|reopen, grant_amount, decision_note }
+POST   /api/v1/projects/:id/partners          # owner, while preparing; { organization_id, message }
+DELETE /api/v1/projects/:id/partners/:org_id  # owner or the invited org
+PATCH  /api/v1/projects/:id/partners/:org_id/accept|decline  # invited org's owner
+GET    /api/v1/me/project_invitations         # consortium invitations for my org
 DELETE /api/v1/projects/:id                   # owner only
 GET    /api/v1/projects/:id/applications      # owner only
 POST   /api/v1/projects/:id/applications      # apply to an open call
 PATCH  /api/v1/applications/:id/accept        # owner only
 PATCH  /api/v1/applications/:id/decline       # owner only
 DELETE /api/v1/applications/:id               # withdraw own pending application
-GET    /api/v1/opportunities                  # open calls (urgent first; q/venue_country/project_type/key_action/urgent)
+GET    /api/v1/opportunities                  # open calls (urgent first, ended excluded; q/venue_country/project_type/key_action/category/urgent)
 GET    /api/v1/partnerships                   # partners + incoming/outgoing (approved owner only)
 POST   /api/v1/partnerships                   # { organization_id, message }
 PATCH  /api/v1/partnerships/:id/accept        # receiver only
@@ -134,6 +149,12 @@ PATCH  /api/v1/password_reset
 GET    /api/v1/admin/organizations            # ?status=
 PATCH  /api/v1/admin/organizations/:id/approve
 PATCH  /api/v1/admin/organizations/:id/reject
+GET    /api/v1/feature_proposals              # approved-org owners + admins (q/area/status/mine/sort=top|new)
+POST   /api/v1/feature_proposals              # org owner; the proposing org auto-votes
+GET    /api/v1/feature_proposals/:id
+PATCH  /api/v1/feature_proposals/:id          # author while "submitted"; admin also sets status/admin_note
+DELETE /api/v1/feature_proposals/:id          # author while "submitted", or admin
+POST   /api/v1/feature_proposals/:id/vote     # one vote per org (DELETE to remove)
 GET    /up
 ```
 

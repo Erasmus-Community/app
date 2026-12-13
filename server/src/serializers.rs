@@ -21,6 +21,7 @@ pub async fn organization(db: &PgPool, org: &Organization, contact: bool) -> sql
         "key_actions": org.key_actions,
         "expertises": org.expertises,
         "languages": org.languages,
+        "categories": org.categories,
         "status": org.status,
     });
     if contact {
@@ -73,6 +74,20 @@ pub fn project(p: &Project, participants: Option<&[ParticipantRef]>, with_org: b
         "recruitment_status": p.recruitment_status,
         "spots": p.spots,
         "spots_left": p.spots_left(),
+        "objectives": p.objectives,
+        "categories": p.categories,
+        "phase": p.phase(Utc::now().date_naive()),
+        "concluded_at": p.concluded_at.as_ref().map(iso),
+        "funding_status": p.funding_status,
+        "submission_deadline": p.submission_deadline,
+        "application_url": p.application_url,
+        "application_reference": p.application_reference,
+        "submission_steps_done": p.submission_steps_done,
+        "submitted_at": p.submitted_at.as_ref().map(iso),
+        "decided_at": p.decided_at.as_ref().map(iso),
+        "grant_amount": p.grant_amount,
+        "decision_note": p.decision_note,
+        "confirmed_partners_count": p.confirmed_partners_count,
         "participants_count": p.participants_count,
     });
     if let Some(list) = participants {

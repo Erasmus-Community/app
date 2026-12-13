@@ -5,6 +5,7 @@ mod models;
 mod params;
 mod routes;
 mod seed;
+mod seed_proposals;
 mod serializers;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};

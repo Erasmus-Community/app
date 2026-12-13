@@ -6,3 +6,5 @@ export { default as Checkbox } from "./Checkbox";
 export { default as CheckboxGroup } from "./CheckboxGroup";
 export { default as FormError } from "./FormError";
 export { default as FormStack } from "./FormStack";
+export { default as Modal } from "./Modal";
+export { DialogProvider, useDialog } from "./dialog";

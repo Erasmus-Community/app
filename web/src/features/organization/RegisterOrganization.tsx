@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { apiClient } from "../../shared/api/client";
 import { useAuth } from "../../App";
 import { COUNTRIES } from "../../shared/constants/countries";
-import { KEY_ACTIONS, EXPERTISES } from "./constants";
+import { CATEGORIES, KEY_ACTIONS, EXPERTISES, categoryLabel } from "./constants";
 import {
   TextField,
   TextArea,
@@ -23,6 +23,7 @@ interface OrgForm {
   description: string;
   key_actions: string[];
   expertises: string[];
+  categories: string[];
 }
 
 export default function RegisterOrganization() {
@@ -36,6 +37,7 @@ export default function RegisterOrganization() {
     description: "",
     key_actions: [],
     expertises: [],
+    categories: [],
   });
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -98,6 +100,13 @@ export default function RegisterOrganization() {
           label="Description"
           value={org.description}
           onChange={(e) => setOrg({ ...org, description: e.target.value })}
+        />
+        <CheckboxGroup
+          legend="Erasmus+ priorities"
+          options={CATEGORIES.map(([k]) => k)}
+          labelFor={categoryLabel}
+          selected={org.categories}
+          onChange={(v) => setOrg({ ...org, categories: v })}
         />
         <CheckboxGroup
           legend="Key actions of interest"

@@ -1,11 +1,13 @@
 mod applications;
 mod auth;
+mod funding;
 mod maps;
 mod me;
 mod organizations;
 mod participants;
 mod partnerships;
 mod projects;
+mod proposals;
 
 use axum::{
     Router,
@@ -48,7 +50,10 @@ pub fn router(state: AppState) -> Router {
             "/organizations",
             get(organizations::index).post(organizations::create),
         )
-        .route("/organizations/{id}", get(organizations::show))
+        .route(
+            "/organizations/{id}",
+            get(organizations::show).patch(organizations::update),
+        )
         .route(
             "/organizations/{id}/participant_origins",
             get(organizations::participant_origins),
@@ -69,8 +74,23 @@ pub fn router(state: AppState) -> Router {
         // Projects & open calls
         .route(
             "/projects/{id}",
-            patch(projects::update).delete(projects::destroy),
+            get(projects::show)
+                .patch(projects::update)
+                .delete(projects::destroy),
         )
+        .route("/projects/{id}/conclude", patch(projects::conclude))
+        .route("/projects/{id}/funding", patch(funding::transition))
+        .route("/projects/{id}/partners", post(funding::invite))
+        .route("/projects/{id}/partners/{org_id}", delete(funding::remove))
+        .route(
+            "/projects/{id}/partners/{org_id}/accept",
+            patch(funding::accept),
+        )
+        .route(
+            "/projects/{id}/partners/{org_id}/decline",
+            patch(funding::decline),
+        )
+        .route("/me/project_invitations", get(funding::my_invitations))
         .route(
             "/projects/{id}/applications",
             get(applications::index).post(applications::create),
@@ -95,6 +115,21 @@ pub fn router(state: AppState) -> Router {
             get(maps::participant_map_data),
         )
         .route("/alumni_map", get(maps::alumni_map))
+        // Feature proposals (NGO owners propose + vote, admins triage)
+        .route(
+            "/feature_proposals",
+            get(proposals::index).post(proposals::create),
+        )
+        .route(
+            "/feature_proposals/{id}",
+            get(proposals::show)
+                .patch(proposals::update)
+                .delete(proposals::destroy),
+        )
+        .route(
+            "/feature_proposals/{id}/vote",
+            post(proposals::vote).delete(proposals::unvote),
+        )
         .fallback(|| async { AppError::NotFound })
         .layer(middleware::from_fn(require_ajax_header));
 
